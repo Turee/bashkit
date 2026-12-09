@@ -1,5 +1,9 @@
 # Bashkit Knowledge Update Log
 
+## 2026-12-10
+
+* **`rm -f` reports a read-only mount**: `rm -f FILE` and `rm -rf DIR` on a `ReadOnlyFs` or read-only `RealFs` mount exited 0, printed nothing, and removed nothing, because `-f` dropped every `remove` error outside a short list of kinds. Now `-f` hides only `NotFound`, as GNU rm does, and the denial is reported with status 1. See [Virtual Filesystem](foundations/vfs.md#readonlyfs). Regression: `builtin_fs_error_tests::rm_force_*`. The same rule makes `rm -rf /*` report the read-only `RootFs` system dirs with `Permission denied` and status 1, as GNU rm does for an unprivileged user. The session files are still removed (`rm_preserve_root_tests`).
+
 ## 2026-12-08
 
 * **Expanded nightly Miri coverage to `vm_meter` and `interop::fs` unsafe primitives**: added Miri-safe unit tests for `MeteredAllocator` (`alloc_zeroed`/`realloc` grow+shrink/`dealloc`), nested `VmWindow` enter/drop/unwind pointer restoration, and unmetered `reserve` caps in `crates/bashkit/src/vm_meter.rs`, plus a Tokio-free ABI buffer/dir-entry ownership roundtrip test (`owned_buffers_and_dir_entries_roundtrip_without_runtime`) in `crates/bashkit/src/interop/fs.rs`. Wired both suites into `.github/workflows/nightly.yml`'s `miri` job (`--features typescript` for `vm_meter` and `--features interop` for `interop::fs`) so pointer provenance, alignment, and unwind-safety invariants across Bashkit's core allocator and C-ABI FFI layers run under Miri every night.

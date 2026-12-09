@@ -149,6 +149,10 @@ deleting a lower-layer directory. Custom lower filesystems must implement
 refuses the deletion because of a budget or missing backend support, the
 directory remains in place and `rm -rf` reports the error.
 
+`rm -f` hides only a missing operand, as in GNU rm. Any other failure, such
+as a `ReadOnlyFs` mount, prints `rm: cannot remove '<path>': <reason>` and
+the status is 1.
+
 ## Mounting host directories
 
 Real host access is **opt-in and read-only by default**. The `realfs` feature

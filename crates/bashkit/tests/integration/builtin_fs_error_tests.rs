@@ -201,3 +201,59 @@ mod grep_unreadable_operand {
         assert_eq!(r.stdout.to_string().trim(), "1");
     }
 }
+
+/// Bash with a read-only `/ro` mount that holds `/ro/f` and `/ro/d/x`.
+async fn bash_with_read_only_mount() -> Bash {
+    use bashkit::{FileSystem, InMemoryFs, ReadOnlyFs};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    let inner = Arc::new(InMemoryFs::new());
+    inner.write_file(Path::new("/f"), b"keep").await.unwrap();
+    inner.mkdir(Path::new("/d"), false).await.unwrap();
+    inner.write_file(Path::new("/d/x"), b"keep").await.unwrap();
+    let bash = Bash::new();
+    bash.mount("/ro", Arc::new(ReadOnlyFs::new(inner))).unwrap();
+    bash
+}
+
+/// GNU rm -f hides only missing operands. A read-only filesystem is still
+/// an error, reported with status 1: `rm -f` used to exit 0 silently and
+/// leave the file, which an agent reads as a successful delete.
+#[tokio::test]
+async fn rm_force_reports_read_only_mount() {
+    for (script, operand, check) in [
+        ("rm -f /ro/f", "/ro/f", "/ro/f"),
+        ("rm -rf /ro/d", "/ro/d", "/ro/d/x"),
+        ("rm -fr /ro/d", "/ro/d", "/ro/d/x"),
+        ("rm -r /ro/d", "/ro/d", "/ro/d/x"),
+        ("rm /ro/f", "/ro/f", "/ro/f"),
+    ] {
+        let mut bash = bash_with_read_only_mount().await;
+        let result = bash.exec(script).await.unwrap();
+        assert_eq!(result.exit_code, 1, "{script} exit code");
+        assert_eq!(
+            result.stderr.to_string(),
+            format!("rm: cannot remove '{operand}': filesystem is read-only\n"),
+            "{script} stderr"
+        );
+        let kept = bash.exec(&format!("test -f {check}")).await.unwrap();
+        assert_eq!(kept.exit_code, 0, "{script} removed {check}");
+    }
+}
+
+/// `-f` still hides missing operands, and goes on with the other operands.
+#[tokio::test]
+async fn rm_force_still_ignores_missing_operands() {
+    let mut bash = bash_with_read_only_mount().await;
+    let result = bash.exec("rm -f /ro/nope /nope; echo $?").await.unwrap();
+    assert_eq!(result.stdout.to_string(), "0\n");
+    assert_eq!(result.stderr.to_string(), "");
+
+    let result = bash.exec("rm -f /ro/nope /ro/f; echo $?").await.unwrap();
+    assert_eq!(result.stdout.to_string(), "1\n");
+    assert_eq!(
+        result.stderr.to_string(),
+        "rm: cannot remove '/ro/f': filesystem is read-only\n"
+    );
+}

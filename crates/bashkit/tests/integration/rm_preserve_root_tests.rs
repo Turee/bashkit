@@ -74,11 +74,22 @@ async fn rm_without_recursive_on_root_is_a_directory_error() {
 #[tokio::test]
 async fn rm_rf_glob_under_root_still_empties_the_sandbox() {
     // Matches real bash: `/*` expands to the top-level entries, which are not
-    // `/` itself, so the failsafe does not apply.
+    // `/` itself, so the failsafe does not apply. The session files go. The
+    // read-only RootFs system dirs stay, and like GNU rm run by an
+    // unprivileged user, `-f` reports them and the status is 1.
     let mut bash = Bash::new();
     let r = bash
         .exec("echo x > /tmp/f; rm -rf /*; echo \"rc=$?\"; [ -e /tmp/f ] || echo gone")
         .await
         .unwrap();
-    assert_eq!(r.stdout, "rc=0\ngone\n");
+    assert_eq!(r.stdout, "rc=1\ngone\n");
+    let stderr = r.stderr.to_string();
+    assert!(!stderr.is_empty());
+    for line in stderr.lines() {
+        assert!(
+            line.starts_with("rm: cannot remove '/") && line.ends_with("': Permission denied"),
+            "unexpected diagnostic: {line}"
+        );
+    }
+    assert!(!stderr.contains("'/tmp'"), "{stderr}");
 }

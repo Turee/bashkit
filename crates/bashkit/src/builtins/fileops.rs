@@ -239,12 +239,12 @@ impl Builtin for Rm {
                 continue;
             }
 
+            // Decision: like GNU rm, -f hides only a missing operand (here,
+            // one that went away after the lstat above). Every other failure,
+            // a read-only mount included, is reported with status 1: a silent
+            // exit 0 reads as a successful delete to an agent.
             if let Err(e) = ctx.fs.remove(&path, recursive).await
-                && (!force
-                    || matches!(&e, Error::Io(io)
-                        if (recursive && matches!(io.kind(),
-                            ErrorKind::StorageFull | ErrorKind::Unsupported | ErrorKind::InvalidData))
-                        || (cfg!(feature = "realfs") && io.kind() == ErrorKind::ResourceBusy)))
+                && !(force && matches!(&e, Error::Io(io) if io.kind() == ErrorKind::NotFound))
             {
                 stderr.push_str(&format!(
                     "rm: cannot remove '{file}': {}\n",

@@ -54,6 +54,38 @@ async fn realfs_preserves_host_mount_and_contents_on_invalid_targets() {
     assert!(!sentinel.exists());
 }
 
+/// GNU rm -f hides only missing operands: a read-only host mount must still
+/// fail with status 1 and keep the files (Turee/lakeija#6).
+#[tokio::test]
+async fn realfs_readonly_rm_force_reports_failure() {
+    let host = tempfile::tempdir().unwrap();
+    let sentinel = host.path().join("f");
+    std::fs::write(&sentinel, b"keep").unwrap();
+    std::fs::create_dir(host.path().join("d")).unwrap();
+    std::fs::write(host.path().join("d/x"), b"keep").unwrap();
+    let mut bash = Bash::builder()
+        .mount_real_readonly_at(host.path(), "/ro")
+        .build();
+
+    for (script, operand) in [("rm -f /ro/f", "/ro/f"), ("rm -rf /ro/d", "/ro/d")] {
+        let result = bash.exec(script).await.unwrap();
+        assert_eq!(result.exit_code, 1, "{script}: {}", result.stderr);
+        assert!(
+            result
+                .stderr
+                .starts_with(&format!("rm: cannot remove '{operand}': ")),
+            "{script}: {}",
+            result.stderr
+        );
+    }
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    assert_eq!(std::fs::read(host.path().join("d/x")).unwrap(), b"keep");
+
+    let result = bash.exec("rm -f /ro/missing").await.unwrap();
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    assert_eq!(result.stderr, "");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn realfs_reports_host_ownership() {

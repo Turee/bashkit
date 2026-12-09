@@ -110,6 +110,9 @@ Do you need a custom filesystem?
   with `PermissionDenied`
 - Useful for inspection-only tool sessions where even in-memory writes to
   `/tmp`, redirections, `cp`, `mv`, `mkdir`, `rm`, and `chmod` must fail
+- `rm -f` and `rm -rf` fail too: like GNU rm, `-f` hides only a missing
+  operand, so the denial prints `rm: cannot remove '<path>': filesystem is
+  read-only` and the status is 1. Regression: `builtin_fs_error_tests`
 - Python `Bash.mount()` / `BashTool.mount()` and Node `mount()` accept a
   per-mount `read_only` / `readOnly` flag (default writable) that wraps the
   mounted tree in `ReadOnlyFs`; the recorded handle is the wrapped one so

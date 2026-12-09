@@ -206,7 +206,9 @@ the sandbox. Key exclusions:
   than without it.
 - **`rm -r /`** refuses like GNU rm's default `--preserve-root` failsafe. `rm -rf
   /*` empties the sandbox, as in real bash; snapshot first if an agent's files
-  matter ([snapshotting](./snapshotting.md)).
+  matter ([snapshotting](./snapshotting.md)). The read-only system dirs
+  (`/bin`, `/etc`, ...) stay, and `rm` reports each one with `Permission
+  denied` and status 1, as GNU rm does for an unprivileged user.
 
 These decisions are documented in [`knowledge/operations/limitations.md`](../knowledge/operations/limitations.md).
 
