@@ -67,3 +67,22 @@ cat /tmp/tee_i.txt
 ### expect
 ok
 ### end
+
+### tee_unwritable_file_fails_command
+# A file tee cannot open fails tee (exit 1), not the whole script
+echo z | tee /nonexistent/x; echo $?
+### expect
+z
+1
+### end
+
+### tee_unwritable_file_keeps_other_outputs
+# GNU tee still writes stdout and the other files after one fails
+echo z | tee /tmp/tee_ok1.txt /nonexistent/x /tmp/tee_ok2.txt 2>/dev/null; echo $?
+cat /tmp/tee_ok1.txt /tmp/tee_ok2.txt
+### expect
+z
+1
+z
+z
+### end

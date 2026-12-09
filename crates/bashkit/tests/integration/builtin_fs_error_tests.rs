@@ -110,6 +110,32 @@ async fn read_only_backend_reason_survives() {
     );
 }
 
+/// `tee` into a file it cannot write must fail `tee` (exit 1), not abort
+/// `exec()` with `Err("io error: ...")`. GNU tee still writes stdout and the
+/// other files and prints `tee: FILE: <reason>`.
+#[tokio::test]
+async fn tee_unwritable_file_is_a_command_failure() {
+    let mut bash = Bash::new();
+    bash.mount(
+        "/ro",
+        std::sync::Arc::new(bashkit::ReadOnlyFs::new(std::sync::Arc::new(
+            bashkit::InMemoryFs::new(),
+        ))),
+    )
+    .unwrap();
+    let result = bash
+        .exec("echo z | tee /tmp/a /ro/x /nope/y /tmp/b; echo $?; cat /tmp/a /tmp/b")
+        .await
+        .expect("tee write failure must not abort exec()");
+    assert_eq!(result.stdout.to_string(), "z\n1\nz\nz\n");
+    let stderr = result.stderr.to_string();
+    assert_eq!(
+        stderr,
+        "tee: /ro/x: filesystem is read-only\ntee: /nope/y: No such file or directory\n"
+    );
+    assert_no_leak(&result, "tee", &[]);
+}
+
 /// A readable operand still works — the error path must not have swallowed
 /// the success path.
 #[tokio::test]

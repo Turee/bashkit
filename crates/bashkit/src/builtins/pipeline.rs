@@ -784,19 +784,35 @@ impl Builtin for Tee {
         // UTF-8 (a Latin-1 CSV, a binary blob) to U+FFFD.
         let input = ctx.stdin_bytes().unwrap_or_default();
 
+        // GNU tee: a FILE it cannot write is a diagnostic and exit 1, while
+        // stdout and the other FILEs still get the input. Do not `?` the
+        // write: the dispatcher treats `Error::Io` from a builtin as fatal
+        // and would abort the whole `exec()`.
+        let mut stderr = String::new();
         for file in &files {
             // tee(1): "If a FILE is -, it refers to a file named - ."
             // The codegen output documents the same in `after_help`.
             let path = resolve_path(ctx.cwd, file);
 
-            if append {
-                ctx.fs.append_file(&path, input).await?;
+            let written = if append {
+                ctx.fs.append_file(&path, input).await
             } else {
-                ctx.fs.write_file(&path, input).await?;
+                ctx.fs.write_file(&path, input).await
+            };
+            if let Err(e) = written {
+                stderr.push_str(&format!(
+                    "tee: {file}: {}\n",
+                    crate::error::io_error_reason(&e)
+                ));
             }
         }
 
-        Ok(ExecResult::ok_bytes(input.to_vec()))
+        let mut result = ExecResult::ok_bytes(input.to_vec());
+        if !stderr.is_empty() {
+            result.stderr = stderr.into();
+            result.exit_code = 1;
+        }
+        Ok(result)
     }
 }
 
