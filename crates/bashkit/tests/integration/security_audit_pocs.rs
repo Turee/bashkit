@@ -473,8 +473,8 @@ mod overlay_symlink_bypass {
     async fn security_audit_overlay_symlink_enforces_limit() {
         let lower: Arc<dyn FileSystem> = Arc::new(InMemoryFs::new());
         // The lower InMemoryFs has 3 files (/dev/null, /dev/urandom,
-        // /dev/random). The overlay upper starts empty. The limit allows
-        // 5 new symlinks (3 + 5 = 8).
+        // /dev/random). The overlay upper starts empty. The limit (lower
+        // file count + 5) allows 5 new symlinks.
         let limits = FsLimits::new().max_file_count(lower.usage().file_count + 5);
         let overlay = OverlayFs::with_limits(lower, limits);
 
@@ -486,7 +486,7 @@ mod overlay_symlink_bypass {
                 .unwrap();
         }
 
-        // 6th must fail (8 total = 3 existing + 5 symlinks = at limit)
+        // 6th must fail (lower file count + 5 symlinks = at limit)
         let result = overlay
             .symlink(Path::new("/target"), Path::new("/link_overflow"))
             .await;
