@@ -1,5 +1,9 @@
 # Bashkit Knowledge Update Log
 
+## 2026-12-10
+
+* **`http` without network fails like `curl`/`wget`**: `http URL` with no network configured printed the request preview and `http: network access not configured` on stdout and exited 0, so a script or agent read the failure as a success. It now writes the error line, then the request preview, to stderr and exits 1, and `-v`/`-h` no longer drop the error line. See [Builtins](foundations/builtins.md#network-builtins).
+
 ## 2026-12-08
 
 * **Expanded nightly Miri coverage to `vm_meter` and `interop::fs` unsafe primitives**: added Miri-safe unit tests for `MeteredAllocator` (`alloc_zeroed`/`realloc` grow+shrink/`dealloc`), nested `VmWindow` enter/drop/unwind pointer restoration, and unmetered `reserve` caps in `crates/bashkit/src/vm_meter.rs`, plus a Tokio-free ABI buffer/dir-entry ownership roundtrip test (`owned_buffers_and_dir_entries_roundtrip_without_runtime`) in `crates/bashkit/src/interop/fs.rs`. Wired both suites into `.github/workflows/nightly.yml`'s `miri` job (`--features typescript` for `vm_meter` and `--features interop` for `interop::fs`) so pointer provenance, alignment, and unwind-safety invariants across Bashkit's core allocator and C-ABI FFI layers run under Miri every night.

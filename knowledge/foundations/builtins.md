@@ -746,6 +746,13 @@ Regression fixtures use at most two rows per input and small configured budgets:
 ### Network Builtins
 
 `curl`, `wget`, `http` require the `http_client` feature + URL allowlist.
+Without network access, all three fail closed the same way: they write
+`<name>: network access not configured` to stderr, write nothing to stdout,
+and exit 1, followed by a short note on stderr. `http` also writes the request
+it would send to stderr, between the error line and the note, as a preview. It keeps the preview off stdout because stdout is the
+response body: `http POST URL name=x | jq .` must not parse the request JSON as
+if a server sent it. Regressions: `no_network::http_without_network_config`,
+`builtins::http::tests::test_network_not_configured_*`.
 When `bot-auth` feature is enabled, all outbound HTTP requests are transparently
 signed with Ed25519 per RFC 9421 (see [Request Signing](../security/request-signing.md)).
 

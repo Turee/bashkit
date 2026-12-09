@@ -192,6 +192,24 @@ mod no_network {
         assert!(result.stderr.contains("network access not configured"));
     }
 
+    /// Test http fails like curl/wget without network config: the error goes
+    /// to stderr and `$?` is 1, so a script cannot mistake it for success.
+    #[tokio::test]
+    async fn http_without_network_config() {
+        let mut bash = Bash::new();
+
+        let result = bash
+            .exec("http https://example.com; echo $?")
+            .await
+            .unwrap();
+        assert_eq!(result.stdout, "1\n");
+        assert!(
+            result
+                .stderr
+                .starts_with("http: network access not configured\n")
+        );
+    }
+
     /// Test wget fails gracefully without network config
     #[tokio::test]
     async fn wget_without_network_config() {

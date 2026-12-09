@@ -1,6 +1,7 @@
 //! http builtin - HTTPie-inspired HTTP client (virtual stub)
 //!
-//! Parses HTTPie-style syntax and reports the request that would be sent.
+//! Parses HTTPie-style syntax. Without network access it fails (exit 1) and
+//! reports the request that would be sent on stderr.
 //! If the `http_client` feature is enabled and configured, performs actual requests.
 
 use async_trait::async_trait;
@@ -30,7 +31,8 @@ use crate::interpreter::ExecResult;
 /// If METHOD is omitted, GET is used when no data items are present,
 /// POST when data items are present.
 ///
-/// In virtual environments without network, outputs the parsed request.
+/// Without network access, fails with exit 1 and writes the error and the
+/// parsed request to stderr (stdout stays empty, like `curl`/`wget`).
 pub struct Http;
 
 #[derive(Debug, PartialEq)]
@@ -344,15 +346,20 @@ impl Builtin for Http {
             }
         }
 
-        // No network - output the parsed request
+        // No network: fail closed like curl/wget (stderr, exit 1). The request
+        // preview stays as a diagnostic, but on stderr: stdout is the response
+        // body, and `http POST URL k=v | jq .` must not read the request JSON
+        // as if a server sent it.
         let _ = config.output_file;
-        let mut output = String::new();
-        output.push_str(&format_request(&config));
-        if !config.verbose && !config.headers_only {
-            output.push_str("http: network access not configured\n");
-        }
-
-        Ok(ExecResult::ok(output))
+        Ok(ExecResult::err(
+            format!(
+                "http: network access not configured\n{}\
+                 Note: Network builtins require the 'http_client' feature and\n\
+                 URL allowlist configuration for security.\n",
+                format_request(&config)
+            ),
+            1,
+        ))
     }
 }
 
@@ -494,25 +501,25 @@ mod tests {
     #[tokio::test]
     async fn test_simple_get() {
         let result = run_http(&["https://example.com/api"]).await;
-        assert_eq!(result.exit_code, 0);
-        assert!(result.stdout.contains("GET https://example.com/api"));
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stderr.contains("GET https://example.com/api"));
     }
 
     #[tokio::test]
     async fn test_explicit_method() {
         let result = run_http(&["DELETE", "https://example.com/api/1"]).await;
-        assert_eq!(result.exit_code, 0);
-        assert!(result.stdout.contains("DELETE https://example.com/api/1"));
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stderr.contains("DELETE https://example.com/api/1"));
     }
 
     #[tokio::test]
     async fn test_post_with_json_data() {
         let result = run_http(&["https://example.com/api", "name=test", "count:=42"]).await;
-        assert_eq!(result.exit_code, 0);
-        assert!(result.stdout.contains("POST"));
-        assert!(result.stdout.contains("Content-Type: application/json"));
-        assert!(result.stdout.contains("\"name\": \"test\""));
-        assert!(result.stdout.contains("\"count\": 42"));
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stderr.contains("POST"));
+        assert!(result.stderr.contains("Content-Type: application/json"));
+        assert!(result.stderr.contains("\"name\": \"test\""));
+        assert!(result.stderr.contains("\"count\": 42"));
     }
 
     #[tokio::test]
@@ -523,16 +530,16 @@ mod tests {
             "Authorization:Bearer token123",
         ])
         .await;
-        assert_eq!(result.exit_code, 0);
-        assert!(result.stdout.contains("Authorization: Bearer token123"));
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stderr.contains("Authorization: Bearer token123"));
     }
 
     #[tokio::test]
     async fn test_query_params() {
         let result = run_http(&["https://example.com/search", "q==rust", "page==1"]).await;
-        assert_eq!(result.exit_code, 0);
-        assert!(result.stdout.contains("q=rust"));
-        assert!(result.stdout.contains("page=1"));
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stderr.contains("q=rust"));
+        assert!(result.stderr.contains("page=1"));
     }
 
     #[tokio::test]
@@ -545,9 +552,9 @@ mod tests {
             "pass=secret",
         ])
         .await;
-        assert_eq!(result.exit_code, 0);
-        assert!(result.stdout.contains("application/x-www-form-urlencoded"));
-        assert!(result.stdout.contains("user=admin&pass=secret"));
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stderr.contains("application/x-www-form-urlencoded"));
+        assert!(result.stderr.contains("user=admin&pass=secret"));
     }
 
     #[tokio::test]
@@ -571,11 +578,34 @@ mod tests {
         assert!(result.stderr.contains("unknown option"));
     }
 
+    /// Without network, `http` fails like `curl`/`wget`: error on stderr,
+    /// exit 1, nothing on stdout that a pipe could read as a response body.
     #[tokio::test]
     async fn test_network_not_configured_message() {
         let result = run_http(&["https://example.com/api"]).await;
-        assert_eq!(result.exit_code, 0);
-        assert!(result.stdout.contains("network access not configured"));
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stdout.is_empty(), "stdout: {}", result.stdout);
+        assert!(
+            result
+                .stderr
+                .starts_with("http: network access not configured\n")
+        );
+    }
+
+    /// `-v` and `-h` used to drop the error line and still exit 0.
+    #[tokio::test]
+    async fn test_network_not_configured_verbose_and_headers() {
+        for flag in ["-v", "-h"] {
+            let result = run_http(&[flag, "https://example.com/api"]).await;
+            assert_eq!(result.exit_code, 1, "{flag}");
+            assert!(result.stdout.is_empty(), "{flag} stdout: {}", result.stdout);
+            assert!(
+                result
+                    .stderr
+                    .contains("http: network access not configured"),
+                "{flag}"
+            );
+        }
     }
 
     #[tokio::test]
