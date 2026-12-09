@@ -1502,7 +1502,7 @@ async fn root_real_mount_keeps_filesystem_limits() {
     }
 }
 
-// --- Regression (lakeija#8): an OverlayFs upper layer is not seeded ---
+// --- Regression (Turee/lakeija#8): an OverlayFs upper layer is not seeded ---
 
 #[tokio::test]
 async fn overlay_over_readonly_realfs_mount_lists_only_host_entries() {

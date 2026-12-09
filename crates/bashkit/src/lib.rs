@@ -3932,7 +3932,7 @@ impl BashBuilder {
                     let overlay = OverlayFs::with_limits(real_fs, limits);
                     // The shell needs `/tmp`, `/home/user` (default cwd) and
                     // `/dev/null` at the root. The overlay upper starts
-                    // empty, so add the default layout here (lakeija#8).
+                    // empty, so add the default layout here (Turee/lakeija#8).
                     overlay.upper().add_default_layout();
                     current_fs = Arc::new(overlay);
                     host_mounts.mounts.push(HostMount {

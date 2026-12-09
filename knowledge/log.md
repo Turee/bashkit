@@ -2,7 +2,7 @@
 
 ## 2026-12-10
 
-* **OverlayFs upper layer starts empty**: `OverlayFs::new` and `with_limits` built the upper layer with the seeded `InMemoryFs::with_limits`, so every overlay showed `/tmp`, `/home/user` and `/dev/{null,urandom,random}` even over a lower layer that had none, and those directories shadowed lower files with the same names. The upper now uses the crate-private `InMemoryFs::bare_with_limits`. The root real mount adds the layout with `add_default_layout()` because the shell needs `/tmp`, `/home/user` and `/dev/null` at `/`. Discarded device writes no longer hide the lower entry in usage accounting. See [Virtual Filesystem](foundations/vfs.md#overlayfs).
+* **OverlayFs upper layer starts empty**: `OverlayFs::new` and `with_limits` built the upper layer with the seeded `InMemoryFs::with_limits`, so every overlay showed `/tmp`, `/home/user` and `/dev/{null,urandom,random}` even over a lower layer that had none, and those directories shadowed lower files with the same names. The upper now uses the crate-private `InMemoryFs::bare_with_limits`. The root real mount adds the layout with `add_default_layout()` because the shell needs `/tmp`, `/home/user` and `/dev/null` at `/`. Discarded device writes no longer hide the lower entry in usage accounting. The `mount_text` / `mount_lazy` overlay no longer adds the layout to a `.fs(custom)` filesystem that lacks it. TM-ESC-013 in [Threat Model](security/threat-model.md) names the new constructor. See [Virtual Filesystem](foundations/vfs.md#overlayfs).
 
 ## 2026-12-08
 

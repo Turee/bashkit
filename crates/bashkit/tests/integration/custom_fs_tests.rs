@@ -546,3 +546,26 @@ async fn test_custom_fs_nested_dir_does_not_inherit_file_size() {
         nested.metadata.size
     );
 }
+
+/// Turee/lakeija#8: the `mount_text` overlay adds no `/tmp`, `/home` or
+/// `/dev` to a custom filesystem that does not have them. The shell sees
+/// the same paths with or without text mounts.
+#[tokio::test]
+async fn test_mount_text_over_custom_fs_adds_no_default_layout() {
+    let base = Arc::new(InMemoryFs::new());
+    for dir in ["/tmp", "/home", "/dev"] {
+        base.remove(Path::new(dir), true).await.unwrap();
+    }
+
+    let mut bash = Bash::builder()
+        .fs(base)
+        .cwd("/")
+        .mount_text("/data/a.txt", "a\n")
+        .build();
+
+    let result = bash
+        .exec("cat /data/a.txt; for p in /tmp /home/user /dev/urandom; do [ -e $p ] && echo $p; done; true")
+        .await
+        .unwrap();
+    assert_eq!(result.stdout, "a\n", "stderr: {}", result.stderr);
+}

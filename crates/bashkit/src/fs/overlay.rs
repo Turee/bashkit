@@ -274,7 +274,7 @@ impl OverlayFs {
         // Mirror limits on upper layer so pre-populated files cannot bypass quotas.
         // The upper starts with only `/`: a seeded upper would add `/tmp`,
         // `/home` and `/dev` to the merged view and shadow lower entries with
-        // those names (lakeija#8). Callers that need the sandbox layout add it
+        // those names (Turee/lakeija#8). Callers that need the sandbox layout add it
         // with `upper().add_default_layout()`.
         Self {
             lower,
@@ -1747,7 +1747,7 @@ mod tests {
         lower
     }
 
-    /// Regression (lakeija#8): the upper layer must not invent `/tmp`,
+    /// Regression (Turee/lakeija#8): the upper layer must not invent `/tmp`,
     /// `/home` or `/dev` entries that the lower layer does not have.
     #[tokio::test]
     async fn test_overlay_over_empty_lower_lists_nothing() {
@@ -1761,7 +1761,7 @@ mod tests {
         }
     }
 
-    /// Regression (lakeija#8): a lower FILE named like a seeded directory
+    /// Regression (Turee/lakeija#8): a lower FILE named like a seeded directory
     /// stays a file in the merged view.
     #[tokio::test]
     async fn test_lower_file_named_tmp_is_not_shadowed() {

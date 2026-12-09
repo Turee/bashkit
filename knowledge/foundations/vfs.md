@@ -78,6 +78,9 @@ Do you need a custom filesystem?
 - A root real mount (`mount_real_readonly(dir)` / `mount_real_readwrite(dir)`
   without a VFS path) adds the default layout (`/tmp`, `/home/user`, `/dev`
   devices) to its upper layer, because the shell needs those paths at `/`.
+- The `mount_text` / `mount_lazy` overlay adds no layout. With
+  `.fs(custom)`, the shell sees `/tmp`, `/home/user` and `/dev` only when the
+  custom filesystem has them, with or without text mounts.
 - Uses the same POSIX-rooted path normalization as `InMemoryFs` on every host.
   On Windows, `\` is accepted as an alternate separator, host drive/UNC/device
   prefixes are discarded, and VFS lookup remains case-sensitive.

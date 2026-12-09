@@ -454,7 +454,7 @@ impl InMemoryFs {
     ///
     /// `OverlayFs` uses this for its upper layer: a seeded upper would add
     /// `/tmp`, `/home` and `/dev` to every merged view and shadow lower
-    /// entries with those names (lakeija#8). Kept crate-private because
+    /// entries with those names (Turee/lakeija#8). Kept crate-private because
     /// public callers have not needed an unseeded filesystem.
     pub(crate) fn bare_with_limits(limits: FsLimits) -> Self {
         let mut entries = HashMap::new();
