@@ -787,7 +787,9 @@ impl Builtin for Tee {
         // GNU tee: a FILE it cannot write is a diagnostic and exit 1, while
         // stdout and the other FILEs still get the input. Do not `?` the
         // write: the dispatcher treats `Error::Io` from a builtin as fatal
-        // and would abort the whole `exec()`.
+        // and would abort the whole `exec()`. Only `Error::Io` is a per-file
+        // failure: resource limits (e.g. `/dev/fd/2` past `max_stderr_bytes`)
+        // and cancellation must still abort.
         let mut stderr = String::new();
         for file in &files {
             // tee(1): "If a FILE is -, it refers to a file named - ."
@@ -799,11 +801,15 @@ impl Builtin for Tee {
             } else {
                 ctx.fs.write_file(&path, input).await
             };
-            if let Err(e) = written {
-                stderr.push_str(&format!(
-                    "tee: {file}: {}\n",
-                    crate::error::io_error_reason(&e)
-                ));
+            match written {
+                Ok(()) => {}
+                Err(e @ crate::Error::Io(_)) => {
+                    stderr.push_str(&format!(
+                        "tee: {file}: {}\n",
+                        crate::error::io_error_reason(&e)
+                    ));
+                }
+                Err(e) => return Err(e),
             }
         }
 

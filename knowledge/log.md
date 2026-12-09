@@ -1,5 +1,9 @@
 # Bashkit Knowledge Update Log
 
+## 2026-12-10
+
+* **Decision**: `tee` reports an `Error::Io` from a FILE write as `tee: FILE: <reason>` and exit 1, and keeps writing stdout and the other FILEs, like GNU tee. Resource limits and cancellation still abort `exec()`. Recorded in [Builtin Commands](foundations/builtins.md#errors-failed-command-vs-aborted-execution). Evidence: spec cases `tee_unwritable_file_*` and `builtin_fs_error_tests::tee_unwritable_file_is_a_command_failure`.
+
 ## 2026-12-08
 
 * **Expanded nightly Miri coverage to `vm_meter` and `interop::fs` unsafe primitives**: added Miri-safe unit tests for `MeteredAllocator` (`alloc_zeroed`/`realloc` grow+shrink/`dealloc`), nested `VmWindow` enter/drop/unwind pointer restoration, and unmetered `reserve` caps in `crates/bashkit/src/vm_meter.rs`, plus a Tokio-free ABI buffer/dir-entry ownership roundtrip test (`owned_buffers_and_dir_entries_roundtrip_without_runtime`) in `crates/bashkit/src/interop/fs.rs`. Wired both suites into `.github/workflows/nightly.yml`'s `miri` job (`--features typescript` for `vm_meter` and `--features interop` for `interop::fs`) so pointer provenance, alignment, and unwind-safety invariants across Bashkit's core allocator and C-ABI FFI layers run under Miri every night.

@@ -548,10 +548,12 @@ entry or a `CommandResolver`) still aborts execution: that is the public
 contract custom builtins rely on. Resource limits, cancellation and I/O
 errors abort for every builtin.
 
-So a builtin must not `?` a VFS error that the real tool reports as an
-ordinary failure. `tee` catches each FILE write error, prints
+So a builtin must not `?` an `Error::Io` that the real tool reports as an
+ordinary failure. `tee` catches only `Error::Io` from each FILE write, prints
 `tee: FILE: <reason>` with `error::io_error_reason` (no `io error:` prefix,
 TM-INF-022), still writes stdout and the other FILEs, and exits 1 like GNU tee.
+Every other error from the write, such as a resource limit or cancellation,
+still aborts `exec()`.
 
 ### Adding Internal Builtins
 

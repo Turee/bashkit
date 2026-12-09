@@ -86,3 +86,11 @@ z
 z
 z
 ### end
+
+### tee_append_unwritable_file_fails_command
+# tee -a into a file it cannot open also fails only tee (exit 1)
+echo z | tee -a /nonexistent/x; echo $?
+### expect
+z
+1
+### end
