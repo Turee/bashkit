@@ -316,7 +316,13 @@ pub struct ToolResponse {
     pub stderr: String,
     /// Exit code (0 = success)
     pub exit_code: i32,
-    /// Error message if execution failed before running
+    /// Error kind (for example `resource_limit`, `execution_error`, `timeout`)
+    /// when execution aborted before the script finished: a parse error, a
+    /// resource limit, an `Err` from a custom builtin, cancellation, or the
+    /// `timeout_ms` deadline. `None` when the script ran to completion.
+    ///
+    /// An abort can happen mid-run. `stdout` and `stderr` then hold the output
+    /// written before the abort, and `stderr` ends with the error message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Whether stdout was truncated due to output size limits
@@ -388,7 +394,7 @@ pub fn tool_response_schema() -> serde_json::Value {
             },
             "error": {
                 "type": ["string", "null"],
-                "description": "Error message if execution failed before running"
+                "description": "Error kind if execution aborted; stdout and stderr keep the output written before the abort"
             },
             "stdout_truncated": {
                 "type": "boolean",
@@ -1018,6 +1024,36 @@ impl BashTool {
         req: ToolRequest,
         stream_sender: Option<tokio::sync::mpsc::UnboundedSender<ToolOutputChunk>>,
     ) -> ToolResponse {
+        let forward = stream_sender.map(|sender| -> OutputCallback {
+            Box::new(move |stdout_chunk, stderr_chunk| {
+                if !stdout_chunk.is_empty() {
+                    let _ = sender.send(ToolOutputChunk {
+                        data: serde_json::json!(stdout_chunk),
+                        kind: "stdout".to_string(),
+                    });
+                }
+                if !stderr_chunk.is_empty() {
+                    let _ = sender.send(ToolOutputChunk {
+                        data: serde_json::json!(stderr_chunk),
+                        kind: "stderr".to_string(),
+                    });
+                }
+            })
+        });
+        self.run_request(req, forward).await
+    }
+
+    /// Run one request in a fresh shell, forwarding streamed output to
+    /// `forward` when given.
+    ///
+    /// Decision: an execution that aborts (resource limit, `Err` from a custom
+    /// builtin, cancellation, `timeout_ms`) still returns the output it wrote
+    /// before the abort. The abort itself is the interpreter's contract and
+    /// stays. Only the agent-facing response changes: the core `exec()` API has
+    /// no partial result, so the tool always runs through `exec_streaming` and
+    /// keeps the streamed chunks in a [`PartialOutput`] bounded by the shell's
+    /// own output caps. A successful run still answers from its `ExecResult`.
+    async fn run_request(&self, req: ToolRequest, forward: Option<OutputCallback>) -> ToolResponse {
         if req.commands.is_empty() {
             return ToolResponse {
                 stdout: String::new(),
@@ -1028,39 +1064,23 @@ impl BashTool {
             };
         }
 
-        let tool = self.clone();
-        let mut bash = tool.create_bash();
+        let mut bash = self.create_bash();
+        let partial = Arc::new(Mutex::new(PartialOutput::new(bash.interpreter.limits())));
+        let output_cb = PartialOutput::callback(partial.clone(), forward);
 
         let fut = async {
-            let result = if let Some(sender) = stream_sender {
-                let output_cb: OutputCallback = Box::new(move |stdout_chunk, stderr_chunk| {
-                    if !stdout_chunk.is_empty() {
-                        let _ = sender.send(ToolOutputChunk {
-                            data: serde_json::json!(stdout_chunk),
-                            kind: "stdout".to_string(),
-                        });
-                    }
-                    if !stderr_chunk.is_empty() {
-                        let _ = sender.send(ToolOutputChunk {
-                            data: serde_json::json!(stderr_chunk),
-                            kind: "stderr".to_string(),
-                        });
-                    }
-                });
-                bash.exec_streaming(&req.commands, output_cb).await
-            } else {
-                bash.exec(&req.commands).await
-            };
-
-            match result {
+            match bash.exec_streaming(&req.commands, output_cb).await {
                 Ok(result) => result.into(),
-                Err(err) => ToolResponse {
-                    stdout: String::new(),
-                    stderr: err.to_string(),
-                    exit_code: 1,
-                    error: Some(error_kind(&err)),
-                    ..Default::default()
-                },
+                Err(err) => PartialOutput::merge_into(
+                    &partial,
+                    ToolResponse {
+                        stdout: String::new(),
+                        stderr: err.to_string(),
+                        exit_code: 1,
+                        error: Some(error_kind(&err)),
+                        ..Default::default()
+                    },
+                ),
             }
         };
 
@@ -1068,11 +1088,101 @@ impl BashTool {
             let duration = Duration::from_millis(ms);
             match crate::time_compat::timeout(duration, fut).await {
                 Ok(response) => response,
-                Err(_) => timeout_response(duration),
+                Err(_) => PartialOutput::merge_into(&partial, timeout_response(duration)),
             }
         } else {
             fut.await
         }
+    }
+}
+
+/// Output an execution streamed so far, kept so that an aborted execution can
+/// still return it. Bounded by the shell's `max_stdout_bytes` /
+/// `max_stderr_bytes`: the interpreter caps what it streams by the same
+/// limits, so this never holds more than one capped `ExecResult` would.
+struct PartialOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
+    max_stdout: usize,
+    max_stderr: usize,
+}
+
+impl PartialOutput {
+    fn new(limits: &ExecutionLimits) -> Self {
+        Self {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            max_stdout: limits.max_stdout_bytes,
+            max_stderr: limits.max_stderr_bytes,
+        }
+    }
+
+    /// Streaming callback that records each chunk, then forwards it.
+    fn callback(partial: Arc<Mutex<Self>>, mut forward: Option<OutputCallback>) -> OutputCallback {
+        Box::new(move |stdout_chunk, stderr_chunk| {
+            if let Ok(mut partial) = partial.lock() {
+                let max_stdout = partial.max_stdout;
+                let max_stderr = partial.max_stderr;
+                let PartialOutput {
+                    stdout,
+                    stderr,
+                    stdout_truncated,
+                    stderr_truncated,
+                    ..
+                } = &mut *partial;
+                Self::append(
+                    stdout,
+                    stdout_truncated,
+                    stdout_chunk.as_bytes(),
+                    max_stdout,
+                );
+                Self::append(
+                    stderr,
+                    stderr_truncated,
+                    stderr_chunk.as_bytes(),
+                    max_stderr,
+                );
+            }
+            if let Some(forward) = forward.as_mut() {
+                forward(stdout_chunk, stderr_chunk);
+            }
+        })
+    }
+
+    fn append(buf: &mut Vec<u8>, truncated: &mut bool, chunk: &[u8], max: usize) {
+        let room = max.saturating_sub(buf.len());
+        if chunk.len() > room {
+            *truncated = true;
+        }
+        buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+
+    /// Put the recorded output in front of an error response's own
+    /// stdout/stderr. The error message stays the last line of stderr.
+    fn merge_into(partial: &Mutex<Self>, mut response: ToolResponse) -> ToolResponse {
+        let Ok(partial) = partial.lock() else {
+            return response;
+        };
+        if !partial.stdout.is_empty() {
+            let mut stdout = String::from_utf8_lossy(&partial.stdout).into_owned();
+            stdout.push_str(&response.stdout);
+            response.stdout = stdout;
+        }
+        if !partial.stderr.is_empty() {
+            let mut stderr = String::from_utf8_lossy(&partial.stderr).into_owned();
+            if !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str(&response.stderr);
+            response.stderr = stderr;
+        }
+        response.stdout_truncated |= partial.stdout_truncated;
+        response.stderr_truncated |= partial.stderr_truncated;
+        response
     }
 }
 
@@ -1136,40 +1246,7 @@ impl Tool for BashTool {
     }
 
     async fn execute(&self, req: ToolRequest) -> ToolResponse {
-        if req.commands.is_empty() {
-            return ToolResponse {
-                stdout: String::new(),
-                stderr: String::new(),
-                exit_code: 0,
-                error: None,
-                ..Default::default()
-            };
-        }
-
-        let mut bash = self.create_bash();
-
-        let fut = async {
-            match bash.exec(&req.commands).await {
-                Ok(result) => result.into(),
-                Err(e) => ToolResponse {
-                    stdout: String::new(),
-                    stderr: e.to_string(),
-                    exit_code: 1,
-                    error: Some(error_kind(&e)),
-                    ..Default::default()
-                },
-            }
-        };
-
-        if let Some(ms) = req.timeout_ms {
-            let dur = Duration::from_millis(ms);
-            match crate::time_compat::timeout(dur, fut).await {
-                Ok(resp) => resp,
-                Err(_elapsed) => timeout_response(dur),
-            }
-        } else {
-            fut.await
-        }
+        self.run_request(req, None).await
     }
 
     async fn execute_with_status(
@@ -1191,9 +1268,6 @@ impl Tool for BashTool {
         }
 
         status_callback(ToolStatus::new("parse").with_percent(10.0));
-
-        let mut bash = self.create_bash();
-
         status_callback(ToolStatus::new("execute").with_percent(20.0));
 
         // Wire streaming: forward output chunks as ToolStatus events
@@ -1210,36 +1284,13 @@ impl Tool for BashTool {
             }
         });
 
-        let timeout_ms = req.timeout_ms;
+        let response = self.run_request(req, Some(output_cb)).await;
 
-        let fut = async {
-            let response = match bash.exec_streaming(&req.commands, output_cb).await {
-                Ok(result) => result.into(),
-                Err(e) => ToolResponse {
-                    stdout: String::new(),
-                    stderr: e.to_string(),
-                    exit_code: 1,
-                    error: Some(error_kind(&e)),
-                    ..Default::default()
-                },
-            };
-
-            if let Ok(mut cb) = status_cb.lock() {
-                cb(ToolStatus::new("complete").with_percent(100.0));
-            }
-
-            response
-        };
-
-        if let Some(ms) = timeout_ms {
-            let dur = Duration::from_millis(ms);
-            match crate::time_compat::timeout(dur, fut).await {
-                Ok(resp) => resp,
-                Err(_elapsed) => timeout_response(dur),
-            }
-        } else {
-            fut.await
+        if let Ok(mut cb) = status_cb.lock() {
+            cb(ToolStatus::new("complete").with_percent(100.0));
         }
+
+        response
     }
 }
 
@@ -2473,6 +2524,123 @@ mod tests {
         assert_eq!(resp.exit_code, 124);
         assert!(resp.stderr.contains("timed out"));
         assert_eq!(resp.error, Some("timeout".to_string()));
+    }
+
+    // Output written before an aborting error (resource limit, custom builtin
+    // `Err`, tool timeout) is returned with the error, not dropped.
+    const LIMIT_AFTER_OUTPUT: &str = "echo before; for i in $(seq 1 12000); do :; done; echo after";
+
+    fn assert_partial_limit_response(resp: &ToolResponse) {
+        assert_eq!(resp.stdout, "before\n");
+        assert_eq!(resp.exit_code, 1);
+        assert_eq!(resp.error.as_deref(), Some("resource_limit"));
+        assert!(
+            resp.stderr.contains("maximum command count exceeded"),
+            "stderr: {:?}",
+            resp.stderr
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_keeps_output_before_resource_limit() {
+        let resp = BashTool::default()
+            .execute(ToolRequest::new(LIMIT_AFTER_OUTPUT))
+            .await;
+        assert_partial_limit_response(&resp);
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_status_keeps_output_before_resource_limit() {
+        let resp = BashTool::default()
+            .execute_with_status(ToolRequest::new(LIMIT_AFTER_OUTPUT), Box::new(|_| {}))
+            .await;
+        assert_partial_limit_response(&resp);
+    }
+
+    #[tokio::test]
+    async fn test_execution_keeps_output_before_resource_limit() {
+        let tool = BashTool::default();
+        let args = serde_json::json!({ "commands": LIMIT_AFTER_OUTPUT });
+
+        // Plain path (no output stream requested).
+        let output = tool
+            .execution(args.clone())
+            .unwrap_or_else(|err| panic!("execution should be created: {err}"))
+            .execute()
+            .await
+            .unwrap_or_else(|err| panic!("execution should succeed: {err}"));
+        assert_eq!(output.result["stdout"], "before\n");
+        assert_eq!(output.result["error"], "resource_limit");
+
+        // Streaming path.
+        let execution = tool
+            .execution(args)
+            .unwrap_or_else(|err| panic!("execution should be created: {err}"));
+        let _stream = execution
+            .output_stream()
+            .unwrap_or_else(|| panic!("stream should be available"));
+        let output = execution
+            .execute()
+            .await
+            .unwrap_or_else(|err| panic!("execution should succeed: {err}"));
+        assert_eq!(output.result["stdout"], "before\n");
+        assert_eq!(output.result["error"], "resource_limit");
+    }
+
+    #[tokio::test]
+    async fn test_execute_keeps_output_before_custom_builtin_error() {
+        use crate::ExecResult;
+        use crate::builtins::{Builtin, Context};
+        use async_trait::async_trait;
+
+        struct Failing;
+
+        #[async_trait]
+        impl Builtin for Failing {
+            async fn execute(&self, _ctx: Context<'_>) -> crate::Result<ExecResult> {
+                Err(crate::Error::Execution("failing: boom".to_string()))
+            }
+        }
+
+        let tool = BashTool::builder()
+            .builtin("failing", Box::new(Failing))
+            .build();
+        let resp = tool
+            .execute(ToolRequest::new(
+                "echo before; echo oops >&2; failing; echo after",
+            ))
+            .await;
+        assert_eq!(resp.stdout, "before\n");
+        assert_eq!(resp.exit_code, 1);
+        assert_eq!(resp.error.as_deref(), Some("execution_error"));
+        assert!(
+            resp.stderr.starts_with("oops\n"),
+            "stderr: {:?}",
+            resp.stderr
+        );
+        assert!(
+            resp.stderr.contains("failing: boom"),
+            "stderr: {:?}",
+            resp.stderr
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_keeps_output_before_timeout() {
+        let resp = BashTool::default()
+            .execute(ToolRequest {
+                commands: "echo before; sleep 10; echo after".to_string(),
+                timeout_ms: Some(200),
+            })
+            .await;
+        assert_eq!(resp.stdout, "before\n");
+        assert_eq!(resp.exit_code, 124);
+        assert_eq!(resp.error.as_deref(), Some("timeout"));
+        assert!(
+            resp.stderr.contains("timed out"),
+            "stderr: {:?}",
+            resp.stderr
+        );
     }
 
     #[tokio::test]
