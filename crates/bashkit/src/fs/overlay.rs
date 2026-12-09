@@ -212,7 +212,9 @@ impl OverlayFs {
     ///
     /// The `lower` filesystem is treated as read-only - all reads will first
     /// check the upper layer, then fall back to the lower layer. All writes
-    /// go to a new [`InMemoryFs`] upper layer.
+    /// go to a new [`InMemoryFs`] upper layer. The upper layer starts with
+    /// only `/`: unlike [`InMemoryFs::new`], it adds no `/tmp`, `/home` or
+    /// `/dev` entries, so the merged view shows only what the lower layer has.
     ///
     /// # Arguments
     ///
@@ -270,9 +272,13 @@ impl OverlayFs {
     /// ```
     pub fn with_limits(lower: Arc<dyn FileSystem>, limits: FsLimits) -> Self {
         // Mirror limits on upper layer so pre-populated files cannot bypass quotas.
+        // The upper starts with only `/`: a seeded upper would add `/tmp`,
+        // `/home` and `/dev` to the merged view and shadow lower entries with
+        // those names (lakeija#8). Callers that need the sandbox layout add it
+        // with `upper().add_default_layout()`.
         Self {
             lower,
-            upper: InMemoryFs::with_limits(limits.clone()),
+            upper: InMemoryFs::bare_with_limits(limits.clone()),
             whiteouts: RwLock::new(HashSet::new()),
             remove_lock: tokio::sync::Mutex::new(()),
             limits,
@@ -695,8 +701,11 @@ impl FileSystem for OverlayFs {
 
         // If this write newly hides a lower file (not previously hidden by
         // upper override or whiteout), record the hidden lower contribution.
+        // Device writes (`/dev/null`, `/dev/zero`) are discarded and leave no
+        // upper entry, so the lower entry stays visible.
         if lower_exists
             && !already_in_upper
+            && self.upper.exists(&path).await.unwrap_or(false)
             && !already_whited
             && let Ok(meta) = self.lower.stat(&path).await
         {
@@ -753,8 +762,11 @@ impl FileSystem for OverlayFs {
             combined.extend_from_slice(content);
             self.upper.write_file(&path, &combined).await?;
 
-            // Lower file is now hidden by the upper copy
-            self.hide_lower_file(&path, lower_meta.size);
+            // Lower file is now hidden by the upper copy. A discarded device
+            // write leaves no upper copy, so nothing is hidden.
+            if self.upper.exists(&path).await.unwrap_or(false) {
+                self.hide_lower_file(&path, lower_meta.size);
+            }
             return Ok(());
         }
 
@@ -1723,6 +1735,77 @@ mod tests {
 
         assert!(names.contains(&&"lower.txt".to_string()));
         assert!(names.contains(&&"upper.txt".to_string()));
+    }
+
+    /// A lower layer with nothing but `/`.
+    async fn bare_lower() -> Arc<InMemoryFs> {
+        let lower = Arc::new(InMemoryFs::new());
+        for dir in ["/tmp", "/home", "/dev"] {
+            lower.remove(Path::new(dir), true).await.unwrap();
+        }
+        assert!(lower.read_dir(Path::new("/")).await.unwrap().is_empty());
+        lower
+    }
+
+    /// Regression (lakeija#8): the upper layer must not invent `/tmp`,
+    /// `/home` or `/dev` entries that the lower layer does not have.
+    #[tokio::test]
+    async fn test_overlay_over_empty_lower_lists_nothing() {
+        let overlay = OverlayFs::new(bare_lower().await);
+
+        let entries = overlay.read_dir(Path::new("/")).await.unwrap();
+        let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.is_empty(), "unexpected entries: {names:?}");
+        for path in ["/tmp", "/home/user", "/dev/null", "/dev/urandom"] {
+            assert!(!overlay.exists(Path::new(path)).await.unwrap(), "{path}");
+        }
+    }
+
+    /// Regression (lakeija#8): a lower FILE named like a seeded directory
+    /// stays a file in the merged view.
+    #[tokio::test]
+    async fn test_lower_file_named_tmp_is_not_shadowed() {
+        let lower = bare_lower().await;
+        lower
+            .write_file(Path::new("/tmp"), b"not a dir")
+            .await
+            .unwrap();
+        let overlay = OverlayFs::new(lower);
+
+        let meta = overlay.stat(Path::new("/tmp")).await.unwrap();
+        assert_eq!(meta.file_type, FileType::File);
+        assert_eq!(
+            overlay.read_file(Path::new("/tmp")).await.unwrap(),
+            b"not a dir"
+        );
+    }
+
+    /// Writes to `/dev/null` through an overlay are discarded and do not
+    /// hide the lower device from usage accounting.
+    #[tokio::test]
+    async fn test_dev_null_write_through_overlay_keeps_lower_device() {
+        let lower = Arc::new(InMemoryFs::new());
+        let overlay = OverlayFs::new(lower.clone());
+        let before = overlay.usage();
+
+        overlay
+            .write_file(Path::new("/dev/null"), b"gone")
+            .await
+            .unwrap();
+        overlay
+            .append_file(Path::new("/dev/null"), b"gone")
+            .await
+            .unwrap();
+
+        assert!(
+            overlay
+                .read_file(Path::new("/dev/null"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(overlay.usage().file_count, before.file_count);
+        assert_eq!(overlay.usage().total_bytes, before.total_bytes);
     }
 
     /// Regression: read_dir on a file must return Err, not Ok(vec![])

@@ -1,5 +1,9 @@
 # Bashkit Knowledge Update Log
 
+## 2026-12-10
+
+* **OverlayFs upper layer starts empty**: `OverlayFs::new` and `with_limits` built the upper layer with the seeded `InMemoryFs::with_limits`, so every overlay showed `/tmp`, `/home/user` and `/dev/{null,urandom,random}` even over a lower layer that had none, and those directories shadowed lower files with the same names. The upper now uses the crate-private `InMemoryFs::bare_with_limits`. The root real mount adds the layout with `add_default_layout()` because the shell needs `/tmp`, `/home/user` and `/dev/null` at `/`. Discarded device writes no longer hide the lower entry in usage accounting. See [Virtual Filesystem](foundations/vfs.md#overlayfs).
+
 ## 2026-12-08
 
 * **Expanded nightly Miri coverage to `vm_meter` and `interop::fs` unsafe primitives**: added Miri-safe unit tests for `MeteredAllocator` (`alloc_zeroed`/`realloc` grow+shrink/`dealloc`), nested `VmWindow` enter/drop/unwind pointer restoration, and unmetered `reserve` caps in `crates/bashkit/src/vm_meter.rs`, plus a Tokio-free ABI buffer/dir-entry ownership roundtrip test (`owned_buffers_and_dir_entries_roundtrip_without_runtime`) in `crates/bashkit/src/interop/fs.rs`. Wired both suites into `.github/workflows/nightly.yml`'s `miri` job (`--features typescript` for `vm_meter` and `--features interop` for `interop::fs`) so pointer provenance, alignment, and unwind-safety invariants across Bashkit's core allocator and C-ABI FFI layers run under Miri every night.

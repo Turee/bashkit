@@ -71,6 +71,13 @@ Do you need a custom filesystem?
 #### OverlayFs
 - Copy-on-write layer over another FileSystem, whiteout tracking for deletes
 - Useful for: temp modifications, testing, isolation
+- The upper `InMemoryFs` starts with only `/`. It does not add `/tmp`,
+  `/home` or `/dev`, so the merged view lists only lower entries and upper
+  writes. A lower file named `tmp`, `home` or `dev` stays a file. Writes to
+  `/dev/null` or `/dev/zero` are discarded and do not hide a lower entry.
+- A root real mount (`mount_real_readonly(dir)` / `mount_real_readwrite(dir)`
+  without a VFS path) adds the default layout (`/tmp`, `/home/user`, `/dev`
+  devices) to its upper layer, because the shell needs those paths at `/`.
 - Uses the same POSIX-rooted path normalization as `InMemoryFs` on every host.
   On Windows, `\` is accepted as an alternate separator, host drive/UNC/device
   prefixes are discarded, and VFS lookup remains case-sensitive.

@@ -3929,7 +3929,12 @@ impl BashBuilder {
                     // the writable upper layer; `OverlayFs::new` used the
                     // defaults, so a root mount silently raised the quota.
                     let limits = current_fs.limits();
-                    current_fs = Arc::new(OverlayFs::with_limits(real_fs, limits));
+                    let overlay = OverlayFs::with_limits(real_fs, limits);
+                    // The shell needs `/tmp`, `/home/user` (default cwd) and
+                    // `/dev/null` at the root. The overlay upper starts
+                    // empty, so add the default layout here (lakeija#8).
+                    overlay.upper().add_default_layout();
+                    current_fs = Arc::new(overlay);
                     host_mounts.mounts.push(HostMount {
                         host_path: canonical_host,
                         vfs_path: PathBuf::from("/"),

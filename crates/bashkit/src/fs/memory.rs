@@ -445,9 +445,19 @@ impl InMemoryFs {
     /// # }
     /// ```
     pub fn with_limits(limits: FsLimits) -> Self {
-        let mut entries = HashMap::new();
+        let fs = Self::bare_with_limits(limits);
+        fs.add_default_layout();
+        fs
+    }
 
-        // Create root directory
+    /// Create a filesystem that holds only the root directory.
+    ///
+    /// `OverlayFs` uses this for its upper layer: a seeded upper would add
+    /// `/tmp`, `/home` and `/dev` to every merged view and shadow lower
+    /// entries with those names (lakeija#8). Kept crate-private because
+    /// public callers have not needed an unseeded filesystem.
+    pub(crate) fn bare_with_limits(limits: FsLimits) -> Self {
+        let mut entries = HashMap::new();
         entries.insert(
             PathBuf::from("/"),
             FsEntry::Directory {
@@ -462,11 +472,28 @@ impl InMemoryFs {
                 },
             },
         );
+        Self {
+            entries: RwLock::new(entries),
+            limits,
+        }
+    }
+
+    /// Add the default sandbox layout: `/tmp`, `/home/user`, `/dev`,
+    /// `/dev/null`, `/dev/urandom`, `/dev/random` and `/dev/fd`.
+    ///
+    /// Existing entries stay as they are. Callers that build on
+    /// [`Self::bare_with_limits`] use this when the shell needs the layout,
+    /// for example the writable upper layer of a real-root mount.
+    pub(crate) fn add_default_layout(&self) {
+        let mut entries = self.entries.write().unwrap();
+        let mut insert = |path: &str, entry: FsEntry| {
+            entries.entry(PathBuf::from(path)).or_insert(entry);
+        };
 
         // Create common directories
         for dir in &["/tmp", "/home", "/home/user", "/dev"] {
-            entries.insert(
-                PathBuf::from(dir),
+            insert(
+                dir,
                 FsEntry::Directory {
                     metadata: Metadata {
                         uid: 1000,
@@ -484,8 +511,8 @@ impl InMemoryFs {
 
         // Create special device files
         // /dev/null - discards all writes, returns empty on read
-        entries.insert(
-            PathBuf::from("/dev/null"),
+        insert(
+            "/dev/null",
             FsEntry::File {
                 content: Vec::new(),
                 metadata: Metadata {
@@ -502,8 +529,8 @@ impl InMemoryFs {
 
         // /dev/urandom and /dev/random - random byte sources (bounded reads)
         for dev in &["/dev/urandom", "/dev/random"] {
-            entries.insert(
-                PathBuf::from(dev),
+            insert(
+                dev,
                 FsEntry::File {
                     content: Vec::new(),
                     metadata: Metadata {
@@ -520,8 +547,8 @@ impl InMemoryFs {
         }
 
         // /dev/fd - directory for process substitution file descriptors
-        entries.insert(
-            PathBuf::from("/dev/fd"),
+        insert(
+            "/dev/fd",
             FsEntry::Directory {
                 metadata: Metadata {
                     uid: 1000,
@@ -534,11 +561,6 @@ impl InMemoryFs {
                 },
             },
         );
-
-        Self {
-            entries: RwLock::new(entries),
-            limits,
-        }
     }
 
     /// THREAT[TM-DOS-003]: Generate bounded random bytes for `/dev/urandom` and `/dev/random`.

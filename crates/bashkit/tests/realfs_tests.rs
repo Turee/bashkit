@@ -1501,3 +1501,64 @@ async fn root_real_mount_keeps_filesystem_limits() {
         );
     }
 }
+
+// --- Regression (lakeija#8): an OverlayFs upper layer is not seeded ---
+
+#[tokio::test]
+async fn overlay_over_readonly_realfs_mount_lists_only_host_entries() {
+    use bashkit::{OverlayFs, PosixFs, RealFs, RealFsMode};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+    let real = RealFs::open(dir.path(), RealFsMode::ReadOnly)
+        .await
+        .unwrap();
+    let overlay = Arc::new(OverlayFs::new(Arc::new(PosixFs::new(real))));
+
+    let mut bash = Bash::new();
+    bash.mount("/work", overlay).unwrap();
+
+    let result = bash.exec("ls -A /work").await.unwrap();
+    assert_eq!(result.stdout, "a.txt\n", "stderr: {}", result.stderr);
+    let result = bash
+        .exec("for p in home/user dev/null dev/urandom tmp; do [ -e /work/$p ] && echo $p; done; true")
+        .await
+        .unwrap();
+    assert_eq!(result.stdout, "");
+
+    // Writes still land in the overlay, not on the host.
+    let result = bash
+        .exec("echo hi > /work/b.txt && cat /work/b.txt && ls -A /work")
+        .await
+        .unwrap();
+    assert_eq!(
+        result.stdout, "hi\na.txt\nb.txt\n",
+        "stderr: {}",
+        result.stderr
+    );
+    assert!(!dir.path().join("b.txt").exists());
+}
+
+#[tokio::test]
+async fn readonly_root_overlay_keeps_tmp_home_and_dev() {
+    let dir = setup_host_dir();
+    let mut bash = builder_allowing_host_paths(&[dir.path()])
+        .mount_real_readonly(dir.path())
+        .build();
+
+    let result = bash
+        .exec(
+            "pwd; echo x > /tmp/t && cat /tmp/t; echo gone > /dev/null && cat /dev/null; \
+             [ -d /home/user ] && echo home; head -c 4 /dev/urandom | wc -c",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.stdout, "/home/user\nx\nhome\n4\n",
+        "stderr: {}",
+        result.stderr
+    );
+    assert_eq!(result.exit_code, 0);
+    assert!(!dir.path().join("tmp").exists());
+}
