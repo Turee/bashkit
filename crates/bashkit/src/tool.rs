@@ -1125,27 +1125,11 @@ impl PartialOutput {
     fn callback(partial: Arc<Mutex<Self>>, mut forward: Option<OutputCallback>) -> OutputCallback {
         Box::new(move |stdout_chunk, stderr_chunk| {
             if let Ok(mut partial) = partial.lock() {
-                let max_stdout = partial.max_stdout;
-                let max_stderr = partial.max_stderr;
-                let PartialOutput {
-                    stdout,
-                    stderr,
-                    stdout_truncated,
-                    stderr_truncated,
-                    ..
-                } = &mut *partial;
-                Self::append(
-                    stdout,
-                    stdout_truncated,
-                    stdout_chunk.as_bytes(),
-                    max_stdout,
-                );
-                Self::append(
-                    stderr,
-                    stderr_truncated,
-                    stderr_chunk.as_bytes(),
-                    max_stderr,
-                );
+                let p = &mut *partial;
+                let chunk = stdout_chunk.as_bytes();
+                Self::append(&mut p.stdout, &mut p.stdout_truncated, chunk, p.max_stdout);
+                let chunk = stderr_chunk.as_bytes();
+                Self::append(&mut p.stderr, &mut p.stderr_truncated, chunk, p.max_stderr);
             }
             if let Some(forward) = forward.as_mut() {
                 forward(stdout_chunk, stderr_chunk);
@@ -1153,12 +1137,26 @@ impl PartialOutput {
         })
     }
 
+    /// Append `chunk` within `max` bytes. A cut backs up to a UTF-8 character
+    /// boundary, so text output does not end in a split character. (The
+    /// interpreter already cuts streamed text, but `exec` passthrough output
+    /// can arrive here uncut.)
     fn append(buf: &mut Vec<u8>, truncated: &mut bool, chunk: &[u8], max: usize) {
         let room = max.saturating_sub(buf.len());
-        if chunk.len() > room {
+        let mut end = chunk.len();
+        if end > room {
             *truncated = true;
+            end = room;
+            // Continuation bytes are 0b10xx_xxxx: drop a partial character.
+            while end > 0 && end < chunk.len() && chunk[end] & 0xC0 == 0x80 {
+                end -= 1;
+            }
         }
-        buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        buf.extend_from_slice(&chunk[..end]);
+    }
+
+    fn full(buf: &[u8], max: usize) -> bool {
+        !buf.is_empty() && buf.len() >= max
     }
 
     /// Put the recorded output in front of an error response's own
@@ -1180,8 +1178,13 @@ impl PartialOutput {
             stderr.push_str(&response.stderr);
             response.stderr = stderr;
         }
-        response.stdout_truncated |= partial.stdout_truncated;
-        response.stderr_truncated |= partial.stderr_truncated;
+        // The interpreter cuts a chunk to the room left under the same caps and
+        // then sends nothing, so a full buffer means output was probably
+        // dropped. (Output that fills the cap exactly also reports a cut.)
+        response.stdout_truncated |=
+            partial.stdout_truncated || Self::full(&partial.stdout, partial.max_stdout);
+        response.stderr_truncated |=
+            partial.stderr_truncated || Self::full(&partial.stderr, partial.max_stderr);
         response
     }
 }
@@ -2641,6 +2644,56 @@ mod tests {
             "stderr: {:?}",
             resp.stderr
         );
+    }
+
+    #[tokio::test]
+    async fn test_abort_after_capped_output_reports_truncation() {
+        let tool = BashTool::builder()
+            .limits(
+                ExecutionLimits::new()
+                    .max_stdout_bytes(10)
+                    .max_stderr_bytes(10),
+            )
+            .build();
+        let resp = tool
+            .execute(ToolRequest::new(
+                "echo 0123456789abcdefghij; echo 0123456789abcdefghij >&2; \
+                 for i in $(seq 1 12000); do :; done",
+            ))
+            .await;
+        assert_eq!(resp.stdout, "0123456789");
+        assert!(resp.stdout_truncated);
+        assert!(resp.stderr_truncated);
+        assert_eq!(resp.error.as_deref(), Some("resource_limit"));
+    }
+
+    #[test]
+    fn test_partial_output_append_keeps_utf8_boundary() {
+        let mut buf = Vec::new();
+        let mut truncated = false;
+        // "aé" is 3 bytes. A 2-byte cap would split "é".
+        PartialOutput::append(&mut buf, &mut truncated, "aé".as_bytes(), 2);
+        assert_eq!(buf, b"a");
+        assert!(truncated);
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_status_sends_complete_after_timeout() {
+        let phases = Arc::new(Mutex::new(Vec::new()));
+        let seen = phases.clone();
+        let resp = BashTool::default()
+            .execute_with_status(
+                ToolRequest {
+                    commands: "echo before; sleep 10".to_string(),
+                    timeout_ms: Some(200),
+                },
+                Box::new(move |status| seen.lock().unwrap().push(status.phase)),
+            )
+            .await;
+        assert_eq!(resp.exit_code, 124);
+        assert_eq!(resp.stdout, "before\n");
+        let phases = phases.lock().unwrap();
+        assert_eq!(phases.last().map(String::as_str), Some("complete"));
     }
 
     #[tokio::test]

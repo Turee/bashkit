@@ -139,6 +139,9 @@ returns no partial result on `Err`. A run that completes still answers from its
 `BashTool::execution(...).output_stream()` emits chunks with `kind = "stdout"`
 or `kind = "stderr"`; chunk data is JSON string content.
 
+`execute_with_status` sends the `complete` status on every exit: success, an
+abort, and a `timeout_ms` expiry.
+
 ### Metadata
 
 `ToolOutput.metadata.extra` currently includes `{ "exit_code": 0 }`.
