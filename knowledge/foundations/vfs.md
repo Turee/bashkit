@@ -78,6 +78,10 @@ Do you need a custom filesystem?
 - A root real mount (`mount_real_readonly(dir)` / `mount_real_readwrite(dir)`
   without a VFS path) adds the default layout (`/tmp`, `/home/user`, `/dev`
   devices) to its upper layer, because the shell needs those paths at `/`.
+- A write or `mkdir` below a lower-only directory copies the directory chain
+  up into the upper layer. Each copied directory keeps its lower mode (for
+  example `/tmp` stays `1777`). Copy-up never turns a lower file into a
+  directory.
 - The `mount_text` / `mount_lazy` overlay adds no layout. With
   `.fs(custom)`, the shell sees `/tmp`, `/home/user` and `/dev` only when the
   custom filesystem has them, with or without text mounts.

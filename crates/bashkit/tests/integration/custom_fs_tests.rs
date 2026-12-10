@@ -569,3 +569,24 @@ async fn test_mount_text_over_custom_fs_adds_no_default_layout() {
         .unwrap();
     assert_eq!(result.stdout, "a\n", "stderr: {}", result.stderr);
 }
+
+/// Turee/lakeija#8 follow-up: with an empty overlay upper, `/tmp` comes
+/// from the lower layer. `mktemp -d` must still work there, and `/tmp`
+/// keeps the mode of a plain `Bash` after a copy-up.
+#[tokio::test]
+async fn test_mount_text_keeps_tmp_usable() {
+    let plain_mode = Bash::new().exec("stat -c %a /tmp").await.unwrap().stdout;
+    let mut bash = Bash::builder().mount_text("/data/a.txt", "a\n").build();
+
+    let result = bash
+        .exec("d=$(mktemp -d) && echo hi > $d/out && mv $d/out /data/b.txt && rm -rf $d && cat /data/b.txt && mkdir /tmp/x && stat -c %a /tmp")
+        .await
+        .unwrap();
+    assert_eq!(
+        result.stdout,
+        format!("hi\n{plain_mode}"),
+        "stderr: {}",
+        result.stderr
+    );
+    assert_eq!(result.exit_code, 0);
+}
