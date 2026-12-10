@@ -2,7 +2,7 @@
 
 ## 2026-12-10
 
-* **`http` without network fails like `curl`/`wget`**: `http URL` with no network configured printed the request preview and `http: network access not configured` on stdout and exited 0, so a script or agent read the failure as a success. It now writes the error line, then the request preview, to stderr and exits 1, and `-v`/`-h` no longer drop the error line. See [Builtins](foundations/builtins.md#network-builtins).
+* **`http` without network fails like `curl`/`wget`**: `http URL` with no network configured printed the request preview and `http: network access not configured` on stdout and exited 0, so a script or agent read the failure as a success. It now writes the error line, then the request preview, to stderr and exits 1, and `-v`/`-h` no longer drop the error line. The preview quotes script text back, so it is capped at 1 KiB with a truncation marker (TM-INF-022). The error line and the note stay outside the cap. See [Builtins](foundations/builtins.md#network-builtins).
 
 ## 2026-12-08
 

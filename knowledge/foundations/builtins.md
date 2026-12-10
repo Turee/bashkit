@@ -747,12 +747,23 @@ Regression fixtures use at most two rows per input and small configured budgets:
 
 `curl`, `wget`, `http` require the `http_client` feature + URL allowlist.
 Without network access, all three fail closed the same way: they write
-`<name>: network access not configured` to stderr, write nothing to stdout,
-and exit 1, followed by a short note on stderr. `http` also writes the request
-it would send to stderr, between the error line and the note, as a preview. It keeps the preview off stdout because stdout is the
-response body: `http POST URL name=x | jq .` must not parse the request JSON as
-if a server sent it. Regressions: `no_network::http_without_network_config`,
+nothing to stdout and exit 1. Stderr has three parts, in this order:
+
+1. The error line `<name>: network access not configured`.
+2. The request: a `URL:` line for `curl`/`wget`, and for `http` a preview
+   of the request it would send (request line, headers, body).
+3. The `Note:` lines about the `http_client` feature and the URL allowlist.
+
+The `http` preview quotes script text back, and JSON escaping or `%XX`
+encoding can make it larger than the arguments. It is capped at 1 KiB, with
+a `[request preview truncated]` marker (TM-INF-022). The error line and the
+note stay outside the cap. Like `curl`'s `URL:` line, the preview echoes what
+the script passed, including `Authorization` headers and `user:pass@` URLs.
+The preview stays off stdout because stdout is the response body:
+`http POST URL name=x | jq .` must not parse the request JSON as if a server
+sent it. Regressions: `no_network::http_without_network_config`,
 `builtins::http::tests::test_network_not_configured_*`.
+
 When `bot-auth` feature is enabled, all outbound HTTP requests are transparently
 signed with Ed25519 per RFC 9421 (see [Request Signing](../security/request-signing.md)).
 

@@ -356,11 +356,33 @@ impl Builtin for Http {
                 "http: network access not configured\n{}\
                  Note: Network builtins require the 'http_client' feature and\n\
                  URL allowlist configuration for security.\n",
-                format_request(&config)
+                capped_request_preview(&config)
             ),
             1,
         ))
     }
+}
+
+/// Byte budget for the request preview in the no-network diagnostic.
+const MAX_PREVIEW_BYTES: usize = 1024;
+const PREVIEW_TRUNCATED: &str = "[request preview truncated]\n";
+
+/// The request preview, bounded to `MAX_PREVIEW_BYTES` (marker included).
+///
+/// The preview quotes script text back (URL, headers, body), and JSON
+/// escaping or `%XX` encoding can make it larger than the arguments, so it
+/// gets the 1 KiB diagnostic bound (TM-INF-022, "bound the quoted run").
+/// The error line and the note stay outside the cap, so they always print.
+fn capped_request_preview(config: &HttpConfig) -> String {
+    let preview = format_request(config);
+    if preview.len() <= MAX_PREVIEW_BYTES {
+        return preview;
+    }
+    let mut capped =
+        super::cap_diagnostic(preview, MAX_PREVIEW_BYTES - PREVIEW_TRUNCATED.len() - 1);
+    capped.push('\n');
+    capped.push_str(PREVIEW_TRUNCATED);
+    capped
 }
 
 /// Execute actual HTTP request when http_client feature is enabled.
@@ -498,63 +520,92 @@ mod tests {
         assert!(result.stderr.contains("usage"));
     }
 
-    #[tokio::test]
-    async fn test_simple_get() {
-        let result = run_http(&["https://example.com/api"]).await;
-        assert_eq!(result.exit_code, 1);
-        assert!(result.stderr.contains("GET https://example.com/api"));
+    /// Parse the arguments and render the preview, independent of how the
+    /// builtin reports it.
+    fn preview(args: &[&str]) -> String {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        format_request(&parse_http_args(&args).unwrap())
     }
 
-    #[tokio::test]
-    async fn test_explicit_method() {
-        let result = run_http(&["DELETE", "https://example.com/api/1"]).await;
-        assert_eq!(result.exit_code, 1);
-        assert!(result.stderr.contains("DELETE https://example.com/api/1"));
+    #[test]
+    fn test_simple_get() {
+        assert!(preview(&["https://example.com/api"]).starts_with("GET https://example.com/api "));
     }
 
-    #[tokio::test]
-    async fn test_post_with_json_data() {
-        let result = run_http(&["https://example.com/api", "name=test", "count:=42"]).await;
-        assert_eq!(result.exit_code, 1);
-        assert!(result.stderr.contains("POST"));
-        assert!(result.stderr.contains("Content-Type: application/json"));
-        assert!(result.stderr.contains("\"name\": \"test\""));
-        assert!(result.stderr.contains("\"count\": 42"));
+    #[test]
+    fn test_explicit_method() {
+        let out = preview(&["DELETE", "https://example.com/api/1"]);
+        assert!(out.starts_with("DELETE https://example.com/api/1 "));
     }
 
-    #[tokio::test]
-    async fn test_custom_header() {
-        let result = run_http(&[
+    #[test]
+    fn test_post_with_json_data() {
+        let out = preview(&["https://example.com/api", "name=test", "count:=42"]);
+        assert!(out.starts_with("POST"));
+        assert!(out.contains("Content-Type: application/json"));
+        assert!(out.contains("\"name\": \"test\""));
+        assert!(out.contains("\"count\": 42"));
+    }
+
+    #[test]
+    fn test_custom_header() {
+        let out = preview(&[
             "GET",
             "https://example.com/api",
             "Authorization:Bearer token123",
-        ])
-        .await;
-        assert_eq!(result.exit_code, 1);
-        assert!(result.stderr.contains("Authorization: Bearer token123"));
+        ]);
+        assert!(out.contains("Authorization: Bearer token123"));
     }
 
-    #[tokio::test]
-    async fn test_query_params() {
-        let result = run_http(&["https://example.com/search", "q==rust", "page==1"]).await;
-        assert_eq!(result.exit_code, 1);
-        assert!(result.stderr.contains("q=rust"));
-        assert!(result.stderr.contains("page=1"));
+    #[test]
+    fn test_query_params() {
+        let out = preview(&["https://example.com/search", "q==rust", "page==1"]);
+        assert!(out.contains("q=rust"));
+        assert!(out.contains("page=1"));
     }
 
-    #[tokio::test]
-    async fn test_form_mode() {
-        let result = run_http(&[
+    #[test]
+    fn test_form_mode() {
+        let out = preview(&[
             "--form",
             "POST",
             "https://example.com/login",
             "user=admin",
             "pass=secret",
-        ])
-        .await;
+        ]);
+        assert!(out.contains("application/x-www-form-urlencoded"));
+        assert!(out.contains("user=admin&pass=secret"));
+    }
+
+    /// The preview quotes script data back, and escaping can grow it past the
+    /// input: a large data item must not give an unbounded diagnostic. The
+    /// error line still comes first and the note still prints.
+    #[tokio::test]
+    async fn test_network_not_configured_preview_is_bounded() {
+        // `"` escapes to `\"` in JSON, so the body doubles in size.
+        let item = format!("k={}", "\"".repeat(8192));
+        let result = run_http(&["POST", "https://example.com/api", &item]).await;
         assert_eq!(result.exit_code, 1);
-        assert!(result.stderr.contains("application/x-www-form-urlencoded"));
-        assert!(result.stderr.contains("user=admin&pass=secret"));
+        assert!(result.stdout.is_empty());
+        let fixed = "http: network access not configured\n".len()
+            + "Note: Network builtins require the 'http_client' feature and\n".len()
+            + "URL allowlist configuration for security.\n".len();
+        assert!(
+            result.stderr.len() <= MAX_PREVIEW_BYTES + fixed,
+            "stderr is {} bytes",
+            result.stderr.len()
+        );
+        assert!(
+            result
+                .stderr
+                .starts_with("http: network access not configured\nPOST https://example.com/api ")
+        );
+        assert!(result.stderr.contains(PREVIEW_TRUNCATED));
+        assert!(
+            result
+                .stderr
+                .ends_with("URL allowlist configuration for security.\n")
+        );
     }
 
     #[tokio::test]
