@@ -230,11 +230,15 @@ impl OverlayFs {
                 Ok(_) => {
                     return Err(IoError::new(ErrorKind::NotADirectory, "not a directory").into());
                 }
-                Err(_) => None,
+                Err(crate::Error::Io(e)) if e.kind() == ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
             };
             self.upper.mkdir(&current, false).await?;
             if let Some(mode) = lower_mode {
                 self.upper.chmod(&current, mode).await?;
+                // The upper copy now stands for the lower directory, so
+                // usage() must not count it in both layers.
+                self.hide_lower_dir(&current);
             }
         }
         Ok(())
@@ -830,8 +834,13 @@ impl FileSystem for OverlayFs {
             && !self.upper.exists(parent).await.unwrap_or(false)
         {
             // `mkdir -p` also creates the missing part of the chain, so it
-            // copies up whatever the lower layer holds. A whiteout hides
-            // the lower chain, so then the upper layer creates it fresh.
+            // copies up whatever the lower layer holds. Under a whited-out
+            // ancestor nothing is copied up and the upper layer creates the
+            // chain.
+            // TODO: mkdir and write_file under a whited-out ancestor return
+            // Ok, but the result stays hidden: `remove_whiteout` clears only
+            // the leaf, and the ancestor whiteout still hides the new entry
+            // (for example `rm -rf /tmp; mkdir -p /tmp/z`). Same on main.
             let copy_up = !self.is_whiteout(parent)
                 && (recursive || self.lower.exists(parent).await.unwrap_or(false));
             if copy_up {
@@ -1856,6 +1865,22 @@ mod tests {
                 .is_dir()
         );
         assert_eq!(overlay.stat(Path::new("/tmp")).await.unwrap().mode, 0o1777);
+    }
+
+    /// A copied-up lower directory counts once in usage(), not in both layers.
+    #[tokio::test]
+    async fn test_copy_up_dir_counts_once_in_usage() {
+        let overlay = OverlayFs::new(Arc::new(InMemoryFs::new()));
+        let before = overlay.usage().dir_count;
+
+        overlay.write_file(Path::new("/tmp/f"), b"f").await.unwrap();
+        overlay
+            .mkdir(Path::new("/home/user/new"), false)
+            .await
+            .unwrap();
+
+        // Only `/home/user/new` is a new directory.
+        assert_eq!(overlay.usage().dir_count, before + 1);
     }
 
     /// `mkdir` below a lower file fails: copy-up never turns a lower file
