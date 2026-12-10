@@ -1,5 +1,9 @@
 # Bashkit Knowledge Update Log
 
+## 2026-12-10
+
+* **`BashTool` keeps the output written before an abort**: a resource limit (`echo before; for i in $(seq 1 12000); do :; done` hits the 10000 command cap), an `Err` from a custom builtin, cancellation, or `timeout_ms` used to give `ToolResponse { stdout: "", .. }`, so an agent lost everything the script printed first. The abort stays the interpreter's contract and `Bash::exec()` is unchanged. `BashTool` now always runs through `exec_streaming`, records the streamed chunks within `max_stdout_bytes` / `max_stderr_bytes`, and on an abort returns them with the error message last on stderr. `ToolResponse::error`'s doc ("failed before running") was wrong for mid-run limits and now says so. See [Tool Contract](integrations/tool-contract.md#aborted-executions).
+
 ## 2026-12-09
 
 * **Expansion**: [MCP Filesystem](integrations/mcp-filesystem.md) host surfaces: `before_mcp_call`/`after_mcp_call` hooks, `BashTool` prompt line from configuration with a shared catalog, CLI flags (`--mcp`, `--mcp-mount`, `--mcp-bearer-env`), Python `mcp=` and Node `mcp` options (Node request callbacks refuse `executeSync()`, like `FileSystem.lazy()`).

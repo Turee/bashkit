@@ -548,6 +548,12 @@ entry or a `CommandResolver`) still aborts execution: that is the public
 contract custom builtins rely on. Resource limits, cancellation and I/O
 errors abort for every builtin.
 
+`Bash::exec()` returns only the `Err` for an aborted execution, so output
+written before the abort reaches the caller only through streaming
+(`exec_streaming`, an `Execution` stdout callback or output file). `BashTool`
+uses streaming and returns that output with the error; see
+[Tool Contract](../integrations/tool-contract.md#aborted-executions).
+
 ### Adding Internal Builtins
 
 Simple builtins (zero-arg unit structs) are registered via the `register_builtins!`

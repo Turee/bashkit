@@ -109,10 +109,38 @@ The entire tool layer (`tool` module: `Tool` trait, `BashTool*`,
 }
 ```
 
+`error` is set only when the execution aborted; see
+[Aborted executions](#aborted-executions).
+
+### Aborted executions
+
+An execution can abort mid-run: a resource limit (command count, loop
+iterations, function depth, execution timeout), an `Err` from a custom builtin,
+cancellation, or the request's `timeout_ms`. The abort itself is the
+interpreter's contract (see [Builtins](../foundations/builtins.md#errors-failed-command-vs-aborted-execution))
+and does not change. The response still carries what the script wrote first:
+
+- `stdout` holds the output written before the abort.
+- `stderr` holds the stderr written before the abort, then the error message
+  (`bashkit: execution timed out after …` for `timeout_ms`).
+- `error` is the error kind (`resource_limit`, `execution_error`, `cancelled`,
+  `timeout`, …), and `exit_code` is `1` (`124` for `timeout_ms`).
+- The kept output is bounded by `max_stdout_bytes` / `max_stderr_bytes`;
+  `stdout_truncated` / `stderr_truncated` report a cut.
+
+Every `BashTool` entry point (`execute`, `execute_with_status`, `execution`
+with or without `output_stream()`) behaves the same. The tool records the
+streamed output of `Bash::exec_streaming` for this, because `Bash::exec`
+returns no partial result on `Err`. A run that completes still answers from its
+`ExecResult`. Regression tests: `tool::tests::*keeps_output_before*`.
+
 ### Streaming
 
 `BashTool::execution(...).output_stream()` emits chunks with `kind = "stdout"`
 or `kind = "stderr"`; chunk data is JSON string content.
+
+`execute_with_status` sends the `complete` status on every exit: success, an
+abort, and a `timeout_ms` expiry.
 
 ### Metadata
 
