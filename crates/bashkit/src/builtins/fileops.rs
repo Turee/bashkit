@@ -240,9 +240,12 @@ impl Builtin for Rm {
             }
 
             // Decision: like GNU rm, -f hides only a missing operand (here,
-            // one that went away after the lstat above). Every other failure,
-            // a read-only mount included, is reported with status 1: a silent
-            // exit 0 reads as a successful delete to an agent.
+            // normally one that went away after the lstat above). Every other
+            // failure, a read-only mount included, is reported with status 1:
+            // a silent exit 0 reads as a successful delete to an agent.
+            // TODO: StdStreamsFs::remove passes /dev/stdout and friends to the
+            // inner fs, whose NotFound makes `rm -f /dev/stdout` silent. It
+            // should return PermissionDenied for std-stream paths.
             if let Err(e) = ctx.fs.remove(&path, recursive).await
                 && !(force && matches!(&e, Error::Io(io) if io.kind() == ErrorKind::NotFound))
             {
